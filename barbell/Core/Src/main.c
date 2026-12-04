@@ -22,6 +22,7 @@
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
 #include "spi_imu.h"
+#include <stdio.h>
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -113,7 +114,17 @@ int main(void)
   MX_SPI1_Init();
   MX_TIM1_Init();
   /* USER CODE BEGIN 2 */
+  const imu_config_t imu_cfg = {
+    .xl_odr = IMU_ODR_416HZ,
+    .xl_fs  = IMU_XL_FS_16G,
+    .xl_bw  = IMU_XL_BW_200HZ,
+    .g_odr  = IMU_ODR_416HZ,
+    .g_fs   = IMU_G_FS_2000DPS,
+  };
+  HAL_StatusTypeDef imu_status = imu_init(&spi_imu_dev, &imu_cfg);
+  printf("imu_init: %s (%d)\r\n", imu_status == HAL_OK ? "OK" : "FAILED", imu_status);
 
+  imu_sample_t sample;
   /* USER CODE END 2 */
 
   /* Infinite loop */
@@ -124,6 +135,8 @@ int main(void)
 
     /* USER CODE BEGIN 3 */
     imu_who_am_i_test(&spi_imu_dev);
+    imu_read_raw(&spi_imu_dev, &sample);
+    imu_print_sample(&sample);
     HAL_Delay(500);
   }
   /* USER CODE END 3 */
@@ -211,7 +224,7 @@ static void MX_SPI1_Init(void)
   hspi1.Init.CLKPolarity = SPI_POLARITY_HIGH;
   hspi1.Init.CLKPhase = SPI_PHASE_2EDGE;
   hspi1.Init.NSS = SPI_NSS_SOFT;
-  hspi1.Init.BaudRatePrescaler = SPI_BAUDRATEPRESCALER_8;
+  hspi1.Init.BaudRatePrescaler = SPI_BAUDRATEPRESCALER_16;
   hspi1.Init.FirstBit = SPI_FIRSTBIT_MSB;
   hspi1.Init.TIMode = SPI_TIMODE_DISABLE;
   hspi1.Init.CRCCalculation = SPI_CRCCALCULATION_DISABLE;
@@ -348,7 +361,7 @@ static void MX_GPIO_Init(void)
   __HAL_RCC_GPIOG_CLK_ENABLE();
 
   /*Configure GPIO pin Output Level */
-  HAL_GPIO_WritePin(CS_IMU_GPIO_Port, CS_IMU_Pin, GPIO_PIN_RESET);
+  HAL_GPIO_WritePin(CS_IMU_GPIO_Port, CS_IMU_Pin, GPIO_PIN_SET);
 
   /*Configure GPIO pin : CS_IMU_Pin */
   GPIO_InitStruct.Pin = CS_IMU_Pin;

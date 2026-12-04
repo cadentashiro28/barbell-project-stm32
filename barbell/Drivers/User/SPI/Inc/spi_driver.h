@@ -10,7 +10,10 @@ typedef struct {
     uint16_t cs_pin;
 } spi_device_t;
 
+uint8_t read_bit_shift(uint8_t data, uint8_t shift);
 HAL_StatusTypeDef spi_read_reg(spi_device_t *dev, uint8_t address, uint8_t *rx_data);
 HAL_StatusTypeDef spi_write_reg(spi_device_t *dev, uint8_t address, uint8_t val );
+HAL_StatusTypeDef spi_update_reg(spi_device_t *dev, uint8_t address, uint8_t mask, uint8_t val);
+HAL_StatusTypeDef spi_read_burst(spi_device_t *dev, uint8_t address, uint8_t *buf, uint16_t len);
 
 #endif

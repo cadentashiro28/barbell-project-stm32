@@ -1,4 +1,5 @@
 #include "spi_driver.h"
+#include "stm32h7xx.h"
 #include "stm32h7xx_hal_def.h"
 #include <stdio.h>
 #include "spi_imu.h"
@@ -9,6 +10,10 @@
 #define WHO_AM_I_REG 0x0F
 #define WHO_AM_I_EXPECTED 0x69
 
+#define REG_STATUS 0x1E
+#define STATUS_GYRO_SHIFT 1
+#define STATUS_XL_SHIFT 0
+
 #define REG_CTRL3_C 0x12
 #define BDU_SHIFT 6
 
@@ -16,11 +21,13 @@
 #define FIFO_TH_L 0x00
 
 #define REG_FIFO_CTRL2 0x07
+#define FIFO_CTRL2_MASK 0b11001111
 
 #define FIFO_TH_H_MASK 0b1111
 #define FIFO_TH_H 0x00
 
 #define REG_FIFO_CTRL3 0x08
+#define FIFO_CTRL3_MASK 0b00111111
 
 #define DEC_FIFO_GYRO_SHIFT 3
 #define DEC_FIFO_GYRO_MASK (0b111 << DEC_FIFO_GYRO_SHIFT)
@@ -31,22 +38,22 @@
 
 #define REG_FIFO_CTRL5 0x0A
 
-#define ODR_FIFO_GYRO_SHIFT 3
-#define ODR_FIFO_GYRO_MASK (0b1111 << ODR_FIFO_GYRO_SHIFT)
-#define ODR_FIFO_GYRO 0x00
+#define ODR_FIFO_SHIFT 3
+#define ODR_FIFO_MASK (0b1111 << ODR_FIFO_SHIFT)
+#define ODR_FIFO 0x00
 
 #define FIFO_MODE_MASK 0b111
 #define FIFO_MODE 0x00
 
 #define REG_FIFO_STATUS1 0x3A
-#define DIF_FIFO_H_MASK 0b11111111
+#define DIF_FIFO_L_MASK 0b11111111
 
 #define REG_FIFO_STATUS2 0x3B
 #define FTH_SHIFT 7
 #define FIFO_OVER_RUN_SHIFT 6
 #define FIFO_FULL_SHIFT 5
 #define FIFO_EMPTY_SHIFT 4
-#define DIF_FIFO_L_MASK 0b1111
+#define DIF_FIFO_H_MASK 0b1111
 
 #define REG_FIFO_STATUS3 0x3C
 
@@ -73,9 +80,84 @@
 
 
 #define REG_CTRL2_G 0x11
+#define ODR_G_SHIFT 4
+#define ODR_G_MASK (0b1111 << ODR_G_SHIFT)
+#define FS_G_SHIFT 2
+#define FS_G_MASK (0b11 << FS_G_SHIFT)
+
+#define SW_RESET_SHIFT 0
+#define IF_INC_SHIFT 2
+
+#define REG_CTRL4_C 0x13
+#define I2C_DISABLE_SHIFT 2
+#define XL_BW_SCAL_ODR_SHIFT 7
+
+#define REG_READINGS_START 0x22
+
+#define IMU_RESET_TIMEOUT_MS 10
+
+
+#define CHECK(x) do { HAL_StatusTypeDef _s = (x); if (_s != HAL_OK) return _s; } while (0)
+
+static HAL_StatusTypeDef imu_verify_reg(spi_device_t *dev, uint8_t address, uint8_t mask, uint8_t expected) {
+    uint8_t val;
+    CHECK(spi_read_reg(dev, address, &val));
+    if ((val & mask) != (expected & mask)) {
+        printf("IMU verify failed: reg 0x%02X = 0x%02X, expected 0x%02X (mask 0x%02X)\r\n",
+               address, val, expected, mask);
+        return HAL_ERROR;
+    }
+    return HAL_OK;
+}
+
+HAL_StatusTypeDef imu_init(spi_device_t *dev, const imu_config_t *cfg) {
+    uint8_t val;
+
+    // 1. Identity check
+    CHECK(spi_read_reg(dev, WHO_AM_I_REG, &val));
+    if (val != WHO_AM_I_EXPECTED) {
+        printf("IMU WHO_AM_I = 0x%02X, expected 0x%02X\r\n", val, WHO_AM_I_EXPECTED);
+        return HAL_ERROR;
+    }
+
+    // 2. Software reset
+    CHECK(spi_update_reg(dev, REG_CTRL3_C, 1 << SW_RESET_SHIFT, 1 << SW_RESET_SHIFT));
+    uint32_t start = HAL_GetTick();
+    do {
+        if (HAL_GetTick() - start > IMU_RESET_TIMEOUT_MS) return HAL_TIMEOUT;
+        CHECK(spi_read_reg(dev, REG_CTRL3_C, &val));
+    } while (val & (1 << SW_RESET_SHIFT));
+
+    // 3. Block data update and address auto-increment (for burst reads)
+    uint8_t ctrl3_bits = (1 << BDU_SHIFT) | (1 << IF_INC_SHIFT);
+    CHECK(spi_update_reg(dev, REG_CTRL3_C, ctrl3_bits, ctrl3_bits));
+
+    // 4. Disable I2C block (we're SPI only) and honor BW_XL from the config
+    uint8_t ctrl4_bits = (1 << I2C_DISABLE_SHIFT) | (1 << XL_BW_SCAL_ODR_SHIFT);
+    CHECK(spi_update_reg(dev, REG_CTRL4_C, ctrl4_bits, ctrl4_bits));
+
+    // 5. Accelerometer: driver owns the whole register, so write it outright
+    uint8_t ctrl1_xl = ((cfg->xl_odr << ODR_XL_SHIFT) & ODR_XL_MASK)
+                     | ((cfg->xl_fs  << FS_XL_SHIFT)  & FS_XL_MASK)
+                     | (cfg->xl_bw & BW_XL_MASK);
+    CHECK(spi_write_reg(dev, REG_CTRL1_XL, ctrl1_xl));
+
+    // 6. Gyroscope (bits 1:0 stay 0)
+    uint8_t ctrl2_g = ((cfg->g_odr << ODR_G_SHIFT) & ODR_G_MASK)
+                    | ((cfg->g_fs  << FS_G_SHIFT)  & FS_G_MASK);
+    CHECK(spi_write_reg(dev, REG_CTRL2_G, ctrl2_g));
+
+    // 7. Read everything back
+    CHECK(imu_verify_reg(dev, REG_CTRL3_C,  ctrl3_bits, ctrl3_bits));
+    CHECK(imu_verify_reg(dev, REG_CTRL4_C,  ctrl4_bits, ctrl4_bits));
+    CHECK(imu_verify_reg(dev, REG_CTRL1_XL, 0xFF, ctrl1_xl));
+    CHECK(imu_verify_reg(dev, REG_CTRL2_G,  0xFF, ctrl2_g));
+
+    return HAL_OK;
+}
 
 HAL_StatusTypeDef imu_who_am_i_test(spi_device_t *dev) {
-    uint8_t rx = 0;
+    uint8_t rx;
     HAL_StatusTypeDef err = spi_read_reg(dev, WHO_AM_I_REG, &rx);
     if (rx == WHO_AM_I_EXPECTED) {
         printf("Passed WHO_AM_I\r\n");
@@ -85,16 +167,31 @@ HAL_StatusTypeDef imu_who_am_i_test(spi_device_t *dev) {
     return err;
 }
 
-HAL_StatusTypeDef imu_set_CTRL1(spi_device_t *dev, uint8_t fifo_th_l) {
-    HAL_StatusTypeDef err = spi_write_reg(dev, REG_CTRL3_C, fifo_th_l);
+HAL_StatusTypeDef imu_read_raw(spi_device_t *dev, imu_sample_t *imu_sample) {
+    uint8_t status;
+    do {
+        spi_read_reg(dev, REG_STATUS, &status);
+    } while (read_bit_shift(status, STATUS_XL_SHIFT) == 0 ||
+             read_bit_shift(status, STATUS_GYRO_SHIFT) == 0);
+    uint8_t data[12];
+    CHECK(spi_read_burst(dev, REG_READINGS_START, data, 12));
+
+    imu_sample->imu_gyro[0] = (data[1] << 8) | data[0];
+    imu_sample->imu_gyro[1] = (data[3] << 8) | data[2];
+    imu_sample->imu_gyro[2] = (data[5] << 8) | data[4];
+    imu_sample->imu_xl[0] =   (data[7] << 8) | data[6];
+    imu_sample->imu_xl[1] =   (data[9] << 8) | data[8];
+    imu_sample->imu_xl[2] =   (data[11] << 8) | data[10];
+    return HAL_OK;
 }
 
-HAL_StatusTypeDef imu_set_CTRL3(spi_device_t *dev, bool bdu) {
-    uint8_t curr = 0;
-    spi_read_reg(dev, REG_CTRL3_C, &curr);
-    curr |= bdu << BDU_SHIFT;
-    uint8_t rx[2] = {0};
-    return spi_write_reg(dev, REG_CTRL3_C, curr);
+void imu_print_sample(imu_sample_t *imu_sample) {
+    printf("Gyro X: %.2f d/s \r\n", imu_sample->imu_gyro[0] * GYRO_SF);
+    printf("Gyro Y: %.2f d/s \r\n", imu_sample->imu_gyro[1] * GYRO_SF);
+    printf("Gyro Z: %.2f d/s \r\n", imu_sample->imu_gyro[2] * GYRO_SF);
+    printf("Acceleration X: %.2f g \r\n", imu_sample->imu_xl[0] * XL_SF);
+    printf("Acceleration Y: %.2f g \r\n", imu_sample->imu_xl[1] * XL_SF);
+    printf("Acceleration Z: %.2f g \r\n", imu_sample->imu_xl[2] * XL_SF);
 }
 
 

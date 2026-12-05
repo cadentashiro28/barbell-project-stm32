@@ -7,6 +7,8 @@
 
 // LSM6DS3 (IMU)
 // https://content.arduino.cc/assets/st_imu_lsm6ds3_datasheet.pdf#%5B%7B%22num%22%3A100%2C%22gen%22%3A0%7D%2C%7B%22name%22%3A%22XYZ%22%7D%2C118%2C751%2Cnull%5D
+#define FIfO_WORDS_PER_SAMPLE 6
+
 #define WHO_AM_I_REG 0x0F
 #define WHO_AM_I_EXPECTED 0x69
 
@@ -153,6 +155,25 @@ HAL_StatusTypeDef imu_init(spi_device_t *dev, const imu_config_t *cfg) {
     CHECK(imu_verify_reg(dev, REG_CTRL1_XL, 0xFF, ctrl1_xl));
     CHECK(imu_verify_reg(dev, REG_CTRL2_G,  0xFF, ctrl2_g));
 
+    // 8. FIFO: reset via bypass first
+    CHECK(spi_write_reg(dev, REG_FIFO_CTRL5, IMU_FIFO_BYPASS));
+
+    // Threshold (words)
+    CHECK(spi_write_reg(dev, REG_FIFO_CTRL1, cfg->fifo_threshold & 0xFF));
+    CHECK(spi_update_reg(dev, REG_FIFO_CTRL2, FIFO_TH_H_MASK, (cfg->fifo_threshold >> 8) & FIFO_TH_H_MASK));
+
+    // No decimation
+    uint8_t ctrl3 = (0x1 << DEC_FIFO_GYRO_SHIFT) | 0x1;
+    CHECK(spi_write_reg(dev, REG_FIFO_CTRL3, ctrl3));
+
+    // FIFO ODR + mode
+    uint8_t ctrl5 = ((cfg->fifo_odr << ODR_FIFO_SHIFT) & ODR_FIFO_MASK)
+                | (cfg->fifo_mode & FIFO_MODE_MASK);
+    CHECK(spi_write_reg(dev, REG_FIFO_CTRL5, ctrl5));
+
+    CHECK(imu_verify_reg(dev, REG_FIFO_CTRL3, FIFO_CTRL3_MASK, ctrl3));
+    CHECK(imu_verify_reg(dev, REG_FIFO_CTRL5, 0x7F, ctrl5));
+
     return HAL_OK;
 }
 
@@ -184,6 +205,47 @@ HAL_StatusTypeDef imu_read_raw(spi_device_t *dev, imu_sample_t *imu_sample) {
     imu_sample->imu_xl[2] =   (data[11] << 8) | data[10];
     return HAL_OK;
 }
+
+HAL_StatusTypeDef imu_fifo_read(spi_device_t *dev, imu_sample_t *imu_sample,
+                                uint16_t max_samples, uint16_t *samples_read) {
+    uint8_t status[4];
+    *samples_read = 0;
+    CHECK(spi_read_burst(dev, REG_FIFO_STATUS1, status, 4));
+    uint16_t words = ((status[1] & DIF_FIFO_H_MASK) << 8) | status[0];
+    if (status[1] & (1 << FIFO_OVER_RUN_SHIFT)) {
+        words = 4096;
+    }
+    uint16_t pattern = ((status[3] & FIFO_PATTERN_H_MASK) << 8 | status[2]);
+    if (status[1] & (1 << FIFO_OVER_RUN_SHIFT)) {
+        printf("FIFO overrun \r\n");
+    }
+
+    while (pattern != 0 && words > 0) {
+        uint8_t skip[2];
+        CHECK(spi_read_burst(dev, REG_FIFO_DATA_OUT_L, skip, 2));
+        pattern = (pattern + 1) % FIfO_WORDS_PER_SAMPLE;
+        words--;
+    }
+
+    uint16_t num_samples = words / FIfO_WORDS_PER_SAMPLE;
+    if (num_samples > max_samples) {
+        num_samples = max_samples;
+    }
+
+    for (int i = 0; i < num_samples; i++) {
+        uint8_t data[12];
+        CHECK(spi_read_burst(dev, REG_FIFO_DATA_OUT_L, data, 12));
+        imu_sample[i].imu_gyro[0] = (data[1] << 8) | data[0];
+        imu_sample[i].imu_gyro[1] = (data[3] << 8) | data[2];
+        imu_sample[i].imu_gyro[2] = (data[5] << 8) | data[4];
+        imu_sample[i].imu_xl[0] =   (data[7] << 8) | data[6];
+        imu_sample[i].imu_xl[1] =   (data[9] << 8) | data[8];
+        imu_sample[i].imu_xl[2] =   (data[11] << 8) | data[10];
+    }
+    *samples_read = num_samples;
+    return HAL_OK;
+}
+
 
 void imu_print_sample(imu_sample_t *imu_sample) {
     printf("Gyro X: %.2f d/s \r\n", imu_sample->imu_gyro[0] * GYRO_SF);

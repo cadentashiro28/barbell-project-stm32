@@ -120,11 +120,16 @@ int main(void)
     .xl_bw  = IMU_XL_BW_200HZ,
     .g_odr  = IMU_ODR_416HZ,
     .g_fs   = IMU_G_FS_2000DPS,
+    .fifo_odr = IMU_ODR_416HZ,
+    .fifo_mode = IMU_FIFO_CONTINUOUS,
+    .fifo_threshold = 6 * 32
   };
+
   HAL_StatusTypeDef imu_status = imu_init(&spi_imu_dev, &imu_cfg);
   printf("imu_init: %s (%d)\r\n", imu_status == HAL_OK ? "OK" : "FAILED", imu_status);
 
-  imu_sample_t sample;
+  imu_sample_t sample_buf[128];
+  uint16_t samples_read;
   /* USER CODE END 2 */
 
   /* Infinite loop */
@@ -134,10 +139,9 @@ int main(void)
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
-    imu_who_am_i_test(&spi_imu_dev);
-    imu_read_raw(&spi_imu_dev, &sample);
-    imu_print_sample(&sample);
-    HAL_Delay(500);
+    imu_fifo_read(&spi_imu_dev, sample_buf, 128, &samples_read);
+    printf("# Samples Read = %d\r\n", samples_read);
+    HAL_Delay(100);
   }
   /* USER CODE END 3 */
 }

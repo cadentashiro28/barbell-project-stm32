@@ -22,8 +22,8 @@ typedef enum {
     IMU_ODR_416HZ  = 0x6,
     IMU_ODR_833HZ  = 0x7,
     IMU_ODR_1K66HZ = 0x8,
-    IMU_ODR_3K33HZ = 0x9,  // accel only
-    IMU_ODR_6K66HZ = 0xA,  // accel only
+    IMU_ODR_3K33HZ = 0x9,  
+    IMU_ODR_6K66HZ = 0xA,  
 } imu_odr_t;
 
 // CTRL1_XL FS_XL
@@ -50,22 +50,40 @@ typedef enum {
     IMU_G_FS_2000DPS = 0x3,
 } imu_g_fs_t;
 
+// FIFO_CTRL5 FIFO_MODE
+typedef enum {
+    IMU_FIFO_BYPASS     = 0x0,
+    IMU_FIFO_FIFO       = 0x1,  // stops when full
+    IMU_FIFO_CONTINUOUS = 0x6,  // overwrites oldest when full
+} imu_fifo_mode_t;
+
+
 typedef struct {
-    imu_odr_t   xl_odr;
-    imu_xl_fs_t xl_fs;
-    imu_xl_bw_t xl_bw;
-    imu_odr_t   g_odr;
-    imu_g_fs_t  g_fs;
+    imu_odr_t        xl_odr;
+    imu_xl_fs_t      xl_fs;
+    imu_xl_bw_t      xl_bw;
+    imu_odr_t        g_odr;
+    imu_g_fs_t       g_fs;
+    imu_odr_t        fifo_odr;      
+    imu_fifo_mode_t  fifo_mode;
+    uint16_t         fifo_threshold;
+
 } imu_config_t;
+
+
 
 typedef struct {
     int16_t imu_xl[3];
     int16_t imu_gyro[3];
 } imu_sample_t;
 
+
+
 HAL_StatusTypeDef imu_who_am_i_test(spi_device_t *dev);
 HAL_StatusTypeDef imu_init(spi_device_t *dev, const imu_config_t *cfg);
 HAL_StatusTypeDef imu_read_raw(spi_device_t *dev, imu_sample_t *imu_sample);
+HAL_StatusTypeDef imu_fifo_read(spi_device_t *dev, imu_sample_t *imu_sample,
+                                uint16_t max_samples, uint16_t *n_read);
 void imu_print_sample(imu_sample_t *imu_sample);
 
 #endif

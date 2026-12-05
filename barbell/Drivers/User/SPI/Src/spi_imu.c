@@ -174,6 +174,9 @@ HAL_StatusTypeDef imu_init(spi_device_t *dev, const imu_config_t *cfg) {
     CHECK(imu_verify_reg(dev, REG_FIFO_CTRL3, FIFO_CTRL3_MASK, ctrl3));
     CHECK(imu_verify_reg(dev, REG_FIFO_CTRL5, 0x7F, ctrl5));
 
+    // 9. Set Interrupt pin
+    uint8_t int1 = (1 << INT1_FTH_SHIFT);
+    CHECK(spi_update_reg(dev, REG_INT1_CTRL, int1, int1));
     return HAL_OK;
 }
 

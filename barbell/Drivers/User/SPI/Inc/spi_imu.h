@@ -67,7 +67,6 @@ typedef struct {
     imu_odr_t        fifo_odr;      
     imu_fifo_mode_t  fifo_mode;
     uint16_t         fifo_threshold;
-
 } imu_config_t;
 
 

@@ -76,6 +76,19 @@ spi_device_t spi_imu_dev = {
   CS_IMU_GPIO_Port,
   CS_IMU_Pin
 };
+
+const imu_config_t imu_cfg = {
+    .xl_odr = IMU_ODR_416HZ,
+    .xl_fs  = IMU_XL_FS_16G,
+    .xl_bw  = IMU_XL_BW_200HZ,
+    .g_odr  = IMU_ODR_416HZ,
+    .g_fs   = IMU_G_FS_2000DPS,
+    .fifo_odr = IMU_ODR_416HZ,
+    .fifo_mode = IMU_FIFO_CONTINUOUS,
+    .fifo_threshold = 6 * 32,
+  };
+
+static volatile bool imu_int1_flag = false;
 /* USER CODE END 0 */
 
 /**
@@ -114,16 +127,6 @@ int main(void)
   MX_SPI1_Init();
   MX_TIM1_Init();
   /* USER CODE BEGIN 2 */
-  const imu_config_t imu_cfg = {
-    .xl_odr = IMU_ODR_416HZ,
-    .xl_fs  = IMU_XL_FS_16G,
-    .xl_bw  = IMU_XL_BW_200HZ,
-    .g_odr  = IMU_ODR_416HZ,
-    .g_fs   = IMU_G_FS_2000DPS,
-    .fifo_odr = IMU_ODR_416HZ,
-    .fifo_mode = IMU_FIFO_CONTINUOUS,
-    .fifo_threshold = 6 * 32
-  };
 
   HAL_StatusTypeDef imu_status = imu_init(&spi_imu_dev, &imu_cfg);
   printf("imu_init: %s (%d)\r\n", imu_status == HAL_OK ? "OK" : "FAILED", imu_status);
@@ -139,9 +142,11 @@ int main(void)
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
-    imu_fifo_read(&spi_imu_dev, sample_buf, 128, &samples_read);
-    printf("# Samples Read = %d\r\n", samples_read);
-    HAL_Delay(100);
+    if (imu_int1_flag || HAL_GPIO_ReadPin(IMU_INT1_GPIO_Port, IMU_INT1_Pin)) {
+      imu_int1_flag = false;
+      imu_fifo_read(&spi_imu_dev, sample_buf, 128, &samples_read);
+      printf("# Samples Read = %d\r\n", samples_read);
+    }
   }
   /* USER CODE END 3 */
 }
@@ -363,6 +368,7 @@ static void MX_GPIO_Init(void)
   /* GPIO Ports Clock Enable */
   __HAL_RCC_GPIOA_CLK_ENABLE();
   __HAL_RCC_GPIOG_CLK_ENABLE();
+  __HAL_RCC_GPIOD_CLK_ENABLE();
 
   /*Configure GPIO pin Output Level */
   HAL_GPIO_WritePin(CS_IMU_GPIO_Port, CS_IMU_Pin, GPIO_PIN_SET);
@@ -374,13 +380,27 @@ static void MX_GPIO_Init(void)
   GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
   HAL_GPIO_Init(CS_IMU_GPIO_Port, &GPIO_InitStruct);
 
+  /*Configure GPIO pin : IMU_INT1_Pin */
+  GPIO_InitStruct.Pin = IMU_INT1_Pin;
+  GPIO_InitStruct.Mode = GPIO_MODE_IT_RISING;
+  GPIO_InitStruct.Pull = GPIO_PULLDOWN;
+  HAL_GPIO_Init(IMU_INT1_GPIO_Port, &GPIO_InitStruct);
+
+  /* EXTI interrupt init*/
+  HAL_NVIC_SetPriority(IMU_INT1_EXTI_IRQn, 0, 0);
+  HAL_NVIC_EnableIRQ(IMU_INT1_EXTI_IRQn);
+
   /* USER CODE BEGIN MX_GPIO_Init_2 */
 
   /* USER CODE END MX_GPIO_Init_2 */
 }
 
 /* USER CODE BEGIN 4 */
-
+void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin) {
+  if (GPIO_Pin == IMU_INT1_Pin) {
+    imu_int1_flag = true;
+  }
+}
 /* USER CODE END 4 */
 
  /* MPU Configuration */

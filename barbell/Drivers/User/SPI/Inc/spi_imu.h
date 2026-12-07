@@ -74,6 +74,7 @@ typedef struct {
 typedef struct {
     int16_t imu_xl[3];
     int16_t imu_gyro[3];
+    int32_t imu_timestamp;
 } imu_sample_t;
 
 

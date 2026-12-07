@@ -6,8 +6,9 @@
 #include <stdint.h>
 
 // LSM6DS3 (IMU)
+// 25 microseconds per LSB
 // https://content.arduino.cc/assets/st_imu_lsm6ds3_datasheet.pdf#%5B%7B%22num%22%3A100%2C%22gen%22%3A0%7D%2C%7B%22name%22%3A%22XYZ%22%7D%2C118%2C751%2Cnull%5D
-#define FIfO_WORDS_PER_SAMPLE 6
+#define FIFO_WORDS_PER_SAMPLE 9 // 16-bit axes
 
 #define WHO_AM_I_REG 0x0F
 #define WHO_AM_I_EXPECTED 0x69
@@ -24,8 +25,9 @@
 
 #define REG_FIFO_CTRL2 0x07
 #define FIFO_CTRL2_MASK 0b11001111
+#define TIMER_PEDO_FIFO_EN_SHIFT 7
 
-#define FIFO_TH_H_MASK 0b1111
+#define FIFO_TH_H_MASK 0b10001111
 #define FIFO_TH_H 0x00
 
 #define REG_FIFO_CTRL3 0x08
@@ -65,6 +67,10 @@
 #define REG_FIFO_DATA_OUT_L 0x3E
 #define REG_FIFO_DATA_OUT_H 0x3F
 
+#define REG_FIFO_CTRL4 0x09
+#define DEC_FIFO_DS4_SHIFT 3
+#define DEC_FIFO_DS4_MASK (0b111 << DEC_FIFO_DS4_SHIFT)
+
 #define REG_INT1_CTRL 0x0D
 #define INT1_FTH_SHIFT 3
 
@@ -79,7 +85,6 @@
 
 #define BW_XL_MASK 0b11
 #define BW_XL 0x00
-
 
 #define REG_CTRL2_G 0x11
 #define ODR_G_SHIFT 4
@@ -97,6 +102,19 @@
 #define REG_READINGS_START 0x22
 
 #define IMU_RESET_TIMEOUT_MS 10
+
+#define REG_TAP_CFG 0x58
+#define TIMER_EN_SHIFT 7
+#define TIMER_EN_MASK (1 << TIMER_EN_SHIFT)
+
+#define REG_WAKE_UP_DUR 0x5C
+#define TIMER_HR_SHIFT 4
+#define TIMER_HR_MASK (1 << TIMER_HR_SHIFT)
+
+#define REG_TIMESTAMP2_REG 0x42
+#define TIMESTAMP_RESTART 0xAA
+
+
 
 
 #define CHECK(x) do { HAL_StatusTypeDef _s = (x); if (_s != HAL_OK) return _s; } while (0)
@@ -138,13 +156,13 @@ HAL_StatusTypeDef imu_init(spi_device_t *dev, const imu_config_t *cfg) {
     uint8_t ctrl4_bits = (1 << I2C_DISABLE_SHIFT) | (1 << XL_BW_SCAL_ODR_SHIFT);
     CHECK(spi_update_reg(dev, REG_CTRL4_C, ctrl4_bits, ctrl4_bits));
 
-    // 5. Accelerometer: driver owns the whole register, so write it outright
+    // 5. Accelerometer
     uint8_t ctrl1_xl = ((cfg->xl_odr << ODR_XL_SHIFT) & ODR_XL_MASK)
                      | ((cfg->xl_fs  << FS_XL_SHIFT)  & FS_XL_MASK)
                      | (cfg->xl_bw & BW_XL_MASK);
     CHECK(spi_write_reg(dev, REG_CTRL1_XL, ctrl1_xl));
 
-    // 6. Gyroscope (bits 1:0 stay 0)
+    // 6. Gyroscope
     uint8_t ctrl2_g = ((cfg->g_odr << ODR_G_SHIFT) & ODR_G_MASK)
                     | ((cfg->g_fs  << FS_G_SHIFT)  & FS_G_MASK);
     CHECK(spi_write_reg(dev, REG_CTRL2_G, ctrl2_g));
@@ -155,24 +173,38 @@ HAL_StatusTypeDef imu_init(spi_device_t *dev, const imu_config_t *cfg) {
     CHECK(imu_verify_reg(dev, REG_CTRL1_XL, 0xFF, ctrl1_xl));
     CHECK(imu_verify_reg(dev, REG_CTRL2_G,  0xFF, ctrl2_g));
 
-    // 8. FIFO: reset via bypass first
+    // 8. FIFO
     CHECK(spi_write_reg(dev, REG_FIFO_CTRL5, IMU_FIFO_BYPASS));
 
-    // Threshold (words)
+    // Word Threshold (FIFO)
     CHECK(spi_write_reg(dev, REG_FIFO_CTRL1, cfg->fifo_threshold & 0xFF));
-    CHECK(spi_update_reg(dev, REG_FIFO_CTRL2, FIFO_TH_H_MASK, (cfg->fifo_threshold >> 8) & FIFO_TH_H_MASK));
+    CHECK(spi_update_reg(dev, REG_FIFO_CTRL2, FIFO_TH_H_MASK, 
+        ((cfg->fifo_threshold >> 8) | (1 << TIMER_PEDO_FIFO_EN_SHIFT)) & FIFO_TH_H_MASK));
 
-    // No decimation
-    uint8_t ctrl3 = (0x1 << DEC_FIFO_GYRO_SHIFT) | 0x1;
+    // Decimation
+    uint8_t ctrl3 = (0x1 << DEC_FIFO_GYRO_SHIFT) | 0x1; // GYRO + ACCEL DECIMATION (NONE) 
     CHECK(spi_write_reg(dev, REG_FIFO_CTRL3, ctrl3));
 
-    // FIFO ODR + mode
+    uint8_t ctrl4 = (0x1 << DEC_FIFO_DS4_SHIFT); // TIMESTAMP DECIMATION (NONE)
+    CHECK(spi_write_reg(dev, REG_FIFO_CTRL4, ctrl4));
+
+
+    // FIFO ODR and Mode
     uint8_t ctrl5 = ((cfg->fifo_odr << ODR_FIFO_SHIFT) & ODR_FIFO_MASK)
                 | (cfg->fifo_mode & FIFO_MODE_MASK);
     CHECK(spi_write_reg(dev, REG_FIFO_CTRL5, ctrl5));
 
     CHECK(imu_verify_reg(dev, REG_FIFO_CTRL3, FIFO_CTRL3_MASK, ctrl3));
     CHECK(imu_verify_reg(dev, REG_FIFO_CTRL5, 0x7F, ctrl5));
+
+    // Timestamp
+    uint8_t tap_cfg = (1 << TIMER_EN_SHIFT);
+    CHECK(spi_update_reg(dev, REG_TAP_CFG, TIMER_EN_MASK, tap_cfg));
+
+    uint8_t wake_up_dur = (1 << TIMER_HR_SHIFT); // 25 microseconds per LSB
+    CHECK(spi_update_reg(dev, REG_WAKE_UP_DUR, TIMER_HR_MASK, wake_up_dur));
+
+    CHECK(spi_write_reg(dev, REG_TIMESTAMP2_REG, TIMESTAMP_RESTART));
 
     // 9. Set Interrupt pin
     uint8_t int1 = (1 << INT1_FTH_SHIFT);
@@ -191,6 +223,7 @@ HAL_StatusTypeDef imu_who_am_i_test(spi_device_t *dev) {
     return err;
 }
 
+// REFERENCE POLLING READ 
 HAL_StatusTypeDef imu_read_raw(spi_device_t *dev, imu_sample_t *imu_sample) {
     uint8_t status;
     do {
@@ -226,24 +259,25 @@ HAL_StatusTypeDef imu_fifo_read(spi_device_t *dev, imu_sample_t *imu_sample,
     while (pattern != 0 && words > 0) {
         uint8_t skip[2];
         CHECK(spi_read_burst(dev, REG_FIFO_DATA_OUT_L, skip, 2));
-        pattern = (pattern + 1) % FIfO_WORDS_PER_SAMPLE;
+        pattern = (pattern + 1) % FIFO_WORDS_PER_SAMPLE;
         words--;
     }
 
-    uint16_t num_samples = words / FIfO_WORDS_PER_SAMPLE;
+    uint16_t num_samples = words / FIFO_WORDS_PER_SAMPLE;
     if (num_samples > max_samples) {
         num_samples = max_samples;
     }
 
     for (int i = 0; i < num_samples; i++) {
-        uint8_t data[12];
-        CHECK(spi_read_burst(dev, REG_FIFO_DATA_OUT_L, data, 12));
+        uint8_t data[FIFO_WORDS_PER_SAMPLE * 2];
+        CHECK(spi_read_burst(dev, REG_FIFO_DATA_OUT_L, data, FIFO_WORDS_PER_SAMPLE * 2));
         imu_sample[i].imu_gyro[0] = (data[1] << 8) | data[0];
         imu_sample[i].imu_gyro[1] = (data[3] << 8) | data[2];
         imu_sample[i].imu_gyro[2] = (data[5] << 8) | data[4];
         imu_sample[i].imu_xl[0] =   (data[7] << 8) | data[6];
         imu_sample[i].imu_xl[1] =   (data[9] << 8) | data[8];
         imu_sample[i].imu_xl[2] =   (data[11] << 8) | data[10];
+        imu_sample[i].imu_timestamp = (data[13] << 16) | (data[12] << 8) | data[15];
     }
     *samples_read = num_samples;
     return HAL_OK;

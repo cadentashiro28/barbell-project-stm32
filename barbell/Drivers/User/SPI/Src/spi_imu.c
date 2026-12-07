@@ -1,6 +1,7 @@
 #include "spi_driver.h"
 #include "stm32h7xx.h"
 #include "stm32h7xx_hal_def.h"
+#include <math.h>
 #include <stdio.h>
 #include "spi_imu.h"
 #include <stdint.h>
@@ -9,7 +10,6 @@
 // LSM6DS3 (IMU)
 #define MICROSECONDS_PER_LSB 25
 // https://content.arduino.cc/assets/st_imu_lsm6ds3_datasheet.pdf#%5B%7B%22num%22%3A100%2C%22gen%22%3A0%7D%2C%7B%22name%22%3A%22XYZ%22%7D%2C118%2C751%2Cnull%5D
-#define FIFO_WORDS_PER_SAMPLE 9 // 16-bit axes
 
 #define WHO_AM_I_REG 0x0F
 #define WHO_AM_I_EXPECTED 0x69
@@ -115,10 +115,11 @@
 #define REG_TIMESTAMP2_REG 0x42
 #define TIMESTAMP_RESTART 0xAA
 
-
-
-
 #define CHECK(x) do { HAL_StatusTypeDef _s = (x); if (_s != HAL_OK) return _s; } while (0)
+
+static spi_device_t *dma_dev;
+static volatile bool dma_done, dma_error;
+
 
 static HAL_StatusTypeDef imu_verify_reg(spi_device_t *dev, uint8_t address, uint8_t mask, uint8_t expected) {
     uint8_t val;
@@ -280,8 +281,15 @@ HAL_StatusTypeDef imu_fifo_read(spi_device_t *dev, imu_sample_t *imu_sample,
         imu_sample[i].imu_xl[2] =   (data[11] << 8) | data[10];
         imu_sample[i].imu_timestamp = (data[13] << 16) | (data[12] << 8) | data[15];
     }
-    *samples_read = num_samples;
+    *samples_read += num_samples;
     return HAL_OK;
+}
+
+float imu_xl_angle(imu_sample_t *imu_sample) {
+    float x = imu_sample->imu_xl[0];
+    float y = imu_sample->imu_xl[1];
+    float z = imu_sample->imu_xl[2];
+    return atan2f(-x, sqrtf(y*y + z*z));
 }
 
 
@@ -289,7 +297,7 @@ void imu_print_sample(imu_sample_t *imu_sample) {
     static bool first_call = true;
 
     if (!first_call) {
-        printf("\033[%dA", IMU_PRINT_LINES);   // cursor up N lines
+        printf("\033[%dA", IMU_PRINT_LINES);
     }
     first_call = false;
 
@@ -306,7 +314,69 @@ void imu_print_sample(imu_sample_t *imu_sample) {
     fflush(stdout);
 }
 
+HAL_StatusTypeDef imu_dma_start(spi_device_t *dev, uint8_t *pRxData, uint16_t *samples_read) {
+    if (dev->hspi->State != HAL_SPI_STATE_READY) return HAL_BUSY;
 
+    uint8_t status[4];
+    *samples_read = 0;
+    CHECK(spi_read_burst(dev, REG_FIFO_STATUS1, status, 4));
+    uint16_t words = ((status[1] & DIF_FIFO_H_MASK) << 8) | status[0];
+    if (status[1] & (1 << FIFO_OVER_RUN_SHIFT)) {
+        words = 4096;
+    }
+    uint16_t pattern = ((status[3] & FIFO_PATTERN_H_MASK) << 8 | status[2]);
+    if (status[1] & (1 << FIFO_OVER_RUN_SHIFT)) {
+        printf("FIFO overrun \r\n");
+    }
 
+    while (pattern != 0 && words > 0) {
+        uint8_t skip[2];
+        CHECK(spi_read_burst(dev, REG_FIFO_DATA_OUT_L, skip, 2));
+        pattern = (pattern + 1) % FIFO_WORDS_PER_SAMPLE;
+        words--;
+    }
+
+    uint16_t num_samples = words / FIFO_WORDS_PER_SAMPLE;
+    if (num_samples > IMU_DMA_MAX_SAMPLES) num_samples = IMU_DMA_MAX_SAMPLES;
+
+    const static uint8_t pTxData[IMU_DMA_LEN] = {REG_FIFO_DATA_OUT_L | (1 << 7)};
+    dma_dev = dev;
+    dma_done = false;
+    cs_assert(dev);
+    HAL_StatusTypeDef err = HAL_SPI_TransmitReceive_DMA(dev->hspi, pTxData, pRxData, 2 * (num_samples * FIFO_WORDS_PER_SAMPLE) + 1);
+    if (err != HAL_OK) cs_deassert(dev);
+    *samples_read = num_samples;
+    return err;
+}
+
+void imu_parse_sample (uint8_t *imu_dma_rx, imu_sample_t *s) {
+    s->imu_gyro[0] =    (imu_dma_rx[1] << 8)    |  imu_dma_rx[0];
+    s->imu_gyro[1] =    (imu_dma_rx[3] << 8)    |  imu_dma_rx[2];
+    s->imu_gyro[2] =    (imu_dma_rx[5] << 8)    |  imu_dma_rx[4];
+    s->imu_xl[0] =      (imu_dma_rx[7] << 8)    |  imu_dma_rx[6];
+    s->imu_xl[1] =      (imu_dma_rx[9] << 8)    |  imu_dma_rx[8];
+    s->imu_xl[2] =      (imu_dma_rx[11] << 8)   |  imu_dma_rx[10];
+    s->imu_timestamp =  (imu_dma_rx[13] << 16)  | (imu_dma_rx[12] << 8) | imu_dma_rx[15];
+}
+
+imu_dma_result_t imu_dma_poll(void) {
+    if (dma_done)  { dma_done = false;  return IMU_DMA_DONE; }
+    if (dma_error) { dma_error = false; return IMU_DMA_ERROR; }
+    return IMU_DMA_PENDING;
+}
+
+void HAL_SPI_TxRxCpltCallback(SPI_HandleTypeDef *hspi) {
+    if (dma_dev && hspi == dma_dev->hspi) {
+        cs_deassert(dma_dev);
+        dma_done = true;
+    }
+}
+
+void HAL_SPI_ErrorCallback(SPI_HandleTypeDef *hspi) {
+    if (dma_dev && hspi == dma_dev->hspi) {
+        cs_deassert(dma_dev);
+        dma_error = true;
+    }
+}
 
 

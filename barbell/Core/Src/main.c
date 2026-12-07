@@ -22,6 +22,8 @@
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
 #include "spi_imu.h"
+#include "spi_driver.h"
+#include "stm32h7xx_hal_spi.h"
 #include <stdio.h>
 /* USER CODE END Includes */
 
@@ -43,6 +45,8 @@
 /* Private variables ---------------------------------------------------------*/
 
 SPI_HandleTypeDef hspi1;
+DMA_HandleTypeDef hdma_spi1_rx;
+DMA_HandleTypeDef hdma_spi1_tx;
 
 TIM_HandleTypeDef htim1;
 
@@ -56,6 +60,7 @@ UART_HandleTypeDef huart1;
 void SystemClock_Config(void);
 static void MPU_Config(void);
 static void MX_GPIO_Init(void);
+static void MX_DMA_Init(void);
 static void MX_USART1_UART_Init(void);
 static void MX_SPI1_Init(void);
 static void MX_TIM1_Init(void);
@@ -85,7 +90,7 @@ const imu_config_t imu_cfg = {
     .g_fs   = IMU_G_FS_2000DPS,
     .fifo_odr = IMU_ODR_416HZ,
     .fifo_mode = IMU_FIFO_CONTINUOUS,
-    .fifo_threshold = 6 * 32,
+    .fifo_threshold = FIFO_WORDS_PER_SAMPLE * 32,
   };
 
 static volatile bool imu_int1_flag = false;
@@ -123,6 +128,7 @@ int main(void)
 
   /* Initialize all configured peripherals */
   MX_GPIO_Init();
+  MX_DMA_Init();
   MX_USART1_UART_Init();
   MX_SPI1_Init();
   MX_TIM1_Init();
@@ -131,8 +137,9 @@ int main(void)
   HAL_StatusTypeDef imu_status = imu_init(&spi_imu_dev, &imu_cfg);
   printf("imu_init: %s (%d)\r\n", imu_status == HAL_OK ? "OK" : "FAILED", imu_status);
 
-  imu_sample_t sample_buf[128];
+  __attribute__((section(".dma_buffer"), aligned(32))) static uint8_t imu_dma_rx[IMU_DMA_LEN];
   uint16_t samples_read;
+  bool imu_busy = false;
   /* USER CODE END 2 */
 
   /* Infinite loop */
@@ -142,15 +149,29 @@ int main(void)
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
-    if (imu_int1_flag || HAL_GPIO_ReadPin(IMU_INT1_GPIO_Port, IMU_INT1_Pin)) {
+    if (!imu_busy && (imu_int1_flag || HAL_GPIO_ReadPin(IMU_INT1_GPIO_Port, IMU_INT1_Pin))) {
       imu_int1_flag = false;
-      imu_fifo_read(&spi_imu_dev, sample_buf, 128, &samples_read);
-      imu_print_sample(&sample_buf[0]);
+      if (imu_dma_start(&spi_imu_dev, imu_dma_rx, &samples_read) == HAL_OK) {
+        imu_busy = true;
+      }
+    }
+
+    if (imu_busy) {
+      imu_dma_result_t r = imu_dma_poll();
+      if (r == IMU_DMA_DONE) {
+        imu_sample_t s;
+        for (int i = 0; i < samples_read; i++) {
+          imu_parse_sample(&imu_dma_rx[1 + i * IMU_SAMPLE_BYTES], &s);
+        }
+        imu_print_sample(&s);
+        imu_busy = false;                     
+      } else if (r == IMU_DMA_ERROR) {
+        imu_busy = false;                    
+      }
     }
   }
   /* USER CODE END 3 */
 }
-
 /**
   * @brief System Clock Configuration
   * @retval None
@@ -350,6 +371,25 @@ static void MX_USART1_UART_Init(void)
   /* USER CODE BEGIN USART1_Init 2 */
 
   /* USER CODE END USART1_Init 2 */
+
+}
+
+/**
+  * Enable DMA controller clock
+  */
+static void MX_DMA_Init(void)
+{
+
+  /* DMA controller clock enable */
+  __HAL_RCC_DMA1_CLK_ENABLE();
+
+  /* DMA interrupt init */
+  /* DMA1_Stream0_IRQn interrupt configuration */
+  HAL_NVIC_SetPriority(DMA1_Stream0_IRQn, 0, 0);
+  HAL_NVIC_EnableIRQ(DMA1_Stream0_IRQn);
+  /* DMA1_Stream1_IRQn interrupt configuration */
+  HAL_NVIC_SetPriority(DMA1_Stream1_IRQn, 0, 0);
+  HAL_NVIC_EnableIRQ(DMA1_Stream1_IRQn);
 
 }
 

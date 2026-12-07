@@ -197,7 +197,15 @@ SECTIONS
     . = ALIGN(8);
   } >DTCMRAM
 
-
+  /* DMA buffers: DMA1/DMA2 cannot access DTCM, so place them in AXI SRAM (RAM_D1).
+     NOLOAD: not zeroed/initialized by startup code. 32-byte aligned for D-cache line maintenance. */
+  .dma_buffer (NOLOAD) :
+  {
+    . = ALIGN(32);
+    *(.dma_buffer)
+    *(.dma_buffer*)
+    . = ALIGN(32);
+  } >RAM_D1
 
   /* Remove information from the standard libraries */
   /DISCARD/ :

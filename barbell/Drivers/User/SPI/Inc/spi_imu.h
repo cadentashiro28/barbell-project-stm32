@@ -6,6 +6,11 @@
 
 #define XL_SF .000488f * 9.80665f
 #define GYRO_SF .070f
+#define FIFO_WORDS_PER_SAMPLE 9 // 16-bit axes
+#define IMU_SAMPLE_BYTES     (FIFO_WORDS_PER_SAMPLE * 2)
+#define IMU_DMA_MAX_SAMPLES  32
+#define IMU_DMA_LEN          (IMU_SAMPLE_BYTES * IMU_DMA_MAX_SAMPLES + 1)
+
 
 // Enum values are the raw register codes from the LSM6DS3 datasheet,
 // so they can be shifted straight into place.
@@ -77,13 +82,19 @@ typedef struct {
     int32_t imu_timestamp;
 } imu_sample_t;
 
-
+typedef enum { IMU_DMA_PENDING, IMU_DMA_DONE, IMU_DMA_ERROR } imu_dma_result_t;
 
 HAL_StatusTypeDef imu_who_am_i_test(spi_device_t *dev);
 HAL_StatusTypeDef imu_init(spi_device_t *dev, const imu_config_t *cfg);
 HAL_StatusTypeDef imu_read_raw(spi_device_t *dev, imu_sample_t *imu_sample);
 HAL_StatusTypeDef imu_fifo_read(spi_device_t *dev, imu_sample_t *imu_sample,
                                 uint16_t max_samples, uint16_t *n_read);
+HAL_StatusTypeDef imu_dma_start(spi_device_t *dev, uint8_t *pRxData, uint16_t *samples_read);
+void imu_parse_sample (uint8_t *imu_dma_rx, imu_sample_t *s);
 void imu_print_sample(imu_sample_t *imu_sample);
+imu_dma_result_t imu_dma_poll(void);
+
+float imu_xl_angle(imu_sample_t *imu_sample);
+
 
 #endif

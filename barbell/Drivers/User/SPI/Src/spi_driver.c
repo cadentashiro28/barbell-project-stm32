@@ -5,12 +5,12 @@
 
 #define SPI_TIMEOUT_DEFAULT 100
 
-static void cs_assert(spi_device_t *dev) {
+void cs_assert(spi_device_t *dev) {
     HAL_GPIO_WritePin(dev->cs_port, dev->cs_pin, GPIO_PIN_RESET);
 
 }
 
-static void cs_deassert(spi_device_t *dev) {
+void cs_deassert(spi_device_t *dev) {
     HAL_GPIO_WritePin(dev->cs_port, dev->cs_pin, GPIO_PIN_SET);
 }
 
@@ -22,7 +22,7 @@ static HAL_StatusTypeDef spi_transfer(spi_device_t *dev, uint8_t *tx, uint8_t *r
 }
 
 uint8_t read_bit_shift(uint8_t data, uint8_t shift) {
-    return (data >> shift) && 0x1; 
+    return (data >> shift) & 0x1; 
 }
 
 HAL_StatusTypeDef spi_read_reg(spi_device_t *dev, uint8_t address, uint8_t *rx_data) {

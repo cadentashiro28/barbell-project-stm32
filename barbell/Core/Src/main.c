@@ -145,7 +145,7 @@ int main(void)
     if (imu_int1_flag || HAL_GPIO_ReadPin(IMU_INT1_GPIO_Port, IMU_INT1_Pin)) {
       imu_int1_flag = false;
       imu_fifo_read(&spi_imu_dev, sample_buf, 128, &samples_read);
-      printf("# Samples Read = %d\r\n", samples_read);
+      imu_print_sample(&sample_buf[0]);
     }
   }
   /* USER CODE END 3 */

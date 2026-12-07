@@ -4,8 +4,8 @@
 #include "spi_driver.h"
 #include <stdbool.h>
 
-#define XL_SF .000488f
-#define GYRO_SF .000070f
+#define XL_SF .000488f * 9.80665f
+#define GYRO_SF .070f
 
 // Enum values are the raw register codes from the LSM6DS3 datasheet,
 // so they can be shifted straight into place.

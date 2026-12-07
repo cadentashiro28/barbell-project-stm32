@@ -5,8 +5,9 @@
 #include "spi_imu.h"
 #include <stdint.h>
 
+#define IMU_PRINT_LINES 7
 // LSM6DS3 (IMU)
-// 25 microseconds per LSB
+#define MICROSECONDS_PER_LSB 25
 // https://content.arduino.cc/assets/st_imu_lsm6ds3_datasheet.pdf#%5B%7B%22num%22%3A100%2C%22gen%22%3A0%7D%2C%7B%22name%22%3A%22XYZ%22%7D%2C118%2C751%2Cnull%5D
 #define FIFO_WORDS_PER_SAMPLE 9 // 16-bit axes
 
@@ -285,14 +286,25 @@ HAL_StatusTypeDef imu_fifo_read(spi_device_t *dev, imu_sample_t *imu_sample,
 
 
 void imu_print_sample(imu_sample_t *imu_sample) {
-    printf("Gyro X: %.2f d/s \r\n", imu_sample->imu_gyro[0] * GYRO_SF);
-    printf("Gyro Y: %.2f d/s \r\n", imu_sample->imu_gyro[1] * GYRO_SF);
-    printf("Gyro Z: %.2f d/s \r\n", imu_sample->imu_gyro[2] * GYRO_SF);
-    printf("Acceleration X: %.2f g \r\n", imu_sample->imu_xl[0] * XL_SF);
-    printf("Acceleration Y: %.2f g \r\n", imu_sample->imu_xl[1] * XL_SF);
-    printf("Acceleration Z: %.2f g \r\n", imu_sample->imu_xl[2] * XL_SF);
-}
+    static bool first_call = true;
 
+    if (!first_call) {
+        printf("\033[%dA", IMU_PRINT_LINES);   // cursor up N lines
+    }
+    first_call = false;
+
+    // \033[K clears from the cursor to the end of the line
+    printf("\033[KGyro X: %8.2f d/s\r\n", imu_sample->imu_gyro[0] * GYRO_SF);
+    printf("\033[KGyro Y: %8.2f d/s\r\n", imu_sample->imu_gyro[1] * GYRO_SF);
+    printf("\033[KGyro Z: %8.2f d/s\r\n", imu_sample->imu_gyro[2] * GYRO_SF);
+    printf("\033[KAcceleration X: %8.2f m/s^2\r\n", imu_sample->imu_xl[0] * XL_SF);
+    printf("\033[KAcceleration Y: %8.2f m/s^2\r\n", imu_sample->imu_xl[1] * XL_SF);
+    printf("\033[KAcceleration Z: %8.2f m/s^2\r\n", imu_sample->imu_xl[2] * XL_SF);
+    printf("\033[KTimestamp: %.2f s\r\n",
+           imu_sample->imu_timestamp * MICROSECONDS_PER_LSB / 1000000.0f);
+
+    fflush(stdout);
+}
 
 
 

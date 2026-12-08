@@ -7,8 +7,10 @@
 #include <stdint.h>
 
 #define IMU_PRINT_LINES 7
+#define KALMAN_PRINT_LINES 2
+#define PHYSICS_LINES 3
+
 // LSM6DS3 (IMU)
-#define MICROSECONDS_PER_LSB 25
 // https://content.arduino.cc/assets/st_imu_lsm6ds3_datasheet.pdf#%5B%7B%22num%22%3A100%2C%22gen%22%3A0%7D%2C%7B%22name%22%3A%22XYZ%22%7D%2C118%2C751%2Cnull%5D
 
 #define WHO_AM_I_REG 0x0F
@@ -285,35 +287,6 @@ HAL_StatusTypeDef imu_fifo_read(spi_device_t *dev, imu_sample_t *imu_sample,
     return HAL_OK;
 }
 
-float imu_xl_angle(imu_sample_t *imu_sample) {
-    float x = imu_sample->imu_xl[0];
-    float y = imu_sample->imu_xl[1];
-    float z = imu_sample->imu_xl[2];
-    return atan2f(-x, sqrtf(y*y + z*z));
-}
-
-
-void imu_print_sample(imu_sample_t *imu_sample) {
-    static bool first_call = true;
-
-    if (!first_call) {
-        printf("\033[%dA", IMU_PRINT_LINES);
-    }
-    first_call = false;
-
-    // \033[K clears from the cursor to the end of the line
-    printf("\033[KGyro X: %8.2f d/s\r\n", imu_sample->imu_gyro[0] * GYRO_SF);
-    printf("\033[KGyro Y: %8.2f d/s\r\n", imu_sample->imu_gyro[1] * GYRO_SF);
-    printf("\033[KGyro Z: %8.2f d/s\r\n", imu_sample->imu_gyro[2] * GYRO_SF);
-    printf("\033[KAcceleration X: %8.2f m/s^2\r\n", imu_sample->imu_xl[0] * XL_SF);
-    printf("\033[KAcceleration Y: %8.2f m/s^2\r\n", imu_sample->imu_xl[1] * XL_SF);
-    printf("\033[KAcceleration Z: %8.2f m/s^2\r\n", imu_sample->imu_xl[2] * XL_SF);
-    printf("\033[KTimestamp: %.2f s\r\n",
-           imu_sample->imu_timestamp * MICROSECONDS_PER_LSB / 1000000.0f);
-
-    fflush(stdout);
-}
-
 HAL_StatusTypeDef imu_dma_start(spi_device_t *dev, uint8_t *pRxData, uint16_t *samples_read) {
     if (dev->hspi->State != HAL_SPI_STATE_READY) return HAL_BUSY;
 
@@ -338,6 +311,7 @@ HAL_StatusTypeDef imu_dma_start(spi_device_t *dev, uint8_t *pRxData, uint16_t *s
 
     uint16_t num_samples = words / FIFO_WORDS_PER_SAMPLE;
     if (num_samples > IMU_DMA_MAX_SAMPLES) num_samples = IMU_DMA_MAX_SAMPLES;
+    if (num_samples == 0) return HAL_ERROR;
 
     const static uint8_t pTxData[IMU_DMA_LEN] = {REG_FIFO_DATA_OUT_L | (1 << 7)};
     dma_dev = dev;
@@ -347,16 +321,6 @@ HAL_StatusTypeDef imu_dma_start(spi_device_t *dev, uint8_t *pRxData, uint16_t *s
     if (err != HAL_OK) cs_deassert(dev);
     *samples_read = num_samples;
     return err;
-}
-
-void imu_parse_sample (uint8_t *imu_dma_rx, imu_sample_t *s) {
-    s->imu_gyro[0] =    (imu_dma_rx[1] << 8)    |  imu_dma_rx[0];
-    s->imu_gyro[1] =    (imu_dma_rx[3] << 8)    |  imu_dma_rx[2];
-    s->imu_gyro[2] =    (imu_dma_rx[5] << 8)    |  imu_dma_rx[4];
-    s->imu_xl[0] =      (imu_dma_rx[7] << 8)    |  imu_dma_rx[6];
-    s->imu_xl[1] =      (imu_dma_rx[9] << 8)    |  imu_dma_rx[8];
-    s->imu_xl[2] =      (imu_dma_rx[11] << 8)   |  imu_dma_rx[10];
-    s->imu_timestamp =  (imu_dma_rx[13] << 16)  | (imu_dma_rx[12] << 8) | imu_dma_rx[15];
 }
 
 imu_dma_result_t imu_dma_poll(void) {
@@ -379,4 +343,44 @@ void HAL_SPI_ErrorCallback(SPI_HandleTypeDef *hspi) {
     }
 }
 
+float imu_xl_angle(imu_sample_t *imu_sample, uint8_t axis) {
+    float x = imu_sample->imu_xl[0];
+    float y = imu_sample->imu_xl[1];
+    float z = imu_sample->imu_xl[2];
+    if (axis == 0) {
+        return atan2f(y, sqrtf(x*x + z*z)) * 180.0f / M_PI;
+    } else if (axis == 1) {
+        return atan2f(-x, sqrtf(y*y + z*z)) * 180.0f / M_PI;
+    }
+    return 0.0f;
+}
+
+void imu_print_sample(imu_sample_t *imu_sample) {
+    static bool first_call = true;
+
+    if (!first_call) {
+        printf("\033[%dA", IMU_PRINT_LINES + KALMAN_PRINT_LINES + PHYSICS_LINES);
+    }
+    first_call = false;
+
+    // \033[K clears from the cursor to the end of the line
+    printf("\033[KGyro X: %8.2f d/s\r\n", imu_sample->imu_gyro[0] * GYRO_SF);
+    printf("\033[KGyro Y: %8.2f d/s\r\n", imu_sample->imu_gyro[1] * GYRO_SF);
+    printf("\033[KGyro Z: %8.2f d/s\r\n", imu_sample->imu_gyro[2] * GYRO_SF);
+    printf("\033[KAcceleration X: %8.2f m/s^2\r\n", imu_sample->imu_xl[0] * XL_SF);
+    printf("\033[KAcceleration Y: %8.2f m/s^2\r\n", imu_sample->imu_xl[1] * XL_SF);
+    printf("\033[KAcceleration Z: %8.2f m/s^2\r\n", imu_sample->imu_xl[2] * XL_SF);
+    printf("\033[KTimestamp: %.2f s\r\n",
+           imu_sample->imu_timestamp * MICROSECONDS_PER_LSB / 1000000.0f);
+}
+
+void imu_parse_sample (uint8_t *imu_dma_rx, imu_sample_t *s) {
+    s->imu_gyro[0] =    (imu_dma_rx[1] << 8)    |  imu_dma_rx[0];
+    s->imu_gyro[1] =    (imu_dma_rx[3] << 8)    |  imu_dma_rx[2];
+    s->imu_gyro[2] =    (imu_dma_rx[5] << 8)    |  imu_dma_rx[4];
+    s->imu_xl[0] =      (imu_dma_rx[7] << 8)    |  imu_dma_rx[6];
+    s->imu_xl[1] =      (imu_dma_rx[9] << 8)    |  imu_dma_rx[8];
+    s->imu_xl[2] =      (imu_dma_rx[11] << 8)   |  imu_dma_rx[10];
+    s->imu_timestamp =  (imu_dma_rx[13] << 16)  | (imu_dma_rx[12] << 8) | imu_dma_rx[15];
+}
 

@@ -6,6 +6,7 @@
 
 #define XL_SF .000488f * 9.80665f
 #define GYRO_SF .070f
+#define MICROSECONDS_PER_LSB 25.0f
 #define FIFO_WORDS_PER_SAMPLE 9 // 16-bit axes
 #define IMU_SAMPLE_BYTES     (FIFO_WORDS_PER_SAMPLE * 2)
 #define IMU_DMA_MAX_SAMPLES  32
@@ -94,7 +95,7 @@ void imu_parse_sample (uint8_t *imu_dma_rx, imu_sample_t *s);
 void imu_print_sample(imu_sample_t *imu_sample);
 imu_dma_result_t imu_dma_poll(void);
 
-float imu_xl_angle(imu_sample_t *imu_sample);
+float imu_xl_angle(imu_sample_t *imu_sample, uint8_t axis);
 
 
 #endif

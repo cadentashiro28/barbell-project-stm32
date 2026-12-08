@@ -1,0 +1,63 @@
+IMU SPI DMA - condensed reference (from docs/imu-dma-notes.pdf, 2026-12-07)
+Target: STM32H723 + LSM6DS3 on SPI1. Build: make -f STM32Make.make (plain Makefile is stale).
+Line numbers are approximate; grep the function names.
+
+FLOW
+1. LSM6DS3 FIFO hits threshold (288 words = 32 samples) -> INT1.
+2. EXTI3 -> HAL_GPIO_EXTI_Callback sets imu_int1_flag (main.c).
+3. Main loop: if !imu_busy && (flag || INT1 pin high) -> imu_dma_start(); on HAL_OK imu_busy=true.
+4. imu_dma_start (spi_imu.c): checks hspi->State==READY FIRST, blocking FIFO_STATUS1..4 read,
+   pattern-skip words until sample-aligned, num_samples=words/9 clamped to 32 (returns HAL_ERROR
+   if 0), cs_assert, HAL_SPI_TransmitReceive_DMA(len = samples*18 + 1). On start failure: cs_deassert.
+5. DMA1_Stream1 = SPI1_TX (addr byte 0xBE then zeros, const array in flash);
+   DMA1_Stream0 = SPI1_RX -> imu_dma_rx (in .dma_buffer, RAM_D1). Byte/Byte, Normal mode, MINC.
+6. HAL_SPI_TxRxCpltCallback: cs_deassert, dma_done=true. HAL_SPI_ErrorCallback: cs_deassert,
+   dma_error=true. (static volatile flags + static dma_dev in spi_imu.c, NOT header.)
+7. imu_dma_poll(): read-and-clear -> IMU_DMA_DONE / IMU_DMA_ERROR / IMU_DMA_PENDING.
+   On DONE: parse samples from rx[1], stride 18 (imu_parse_sample), then imu_busy=false.
+
+KEY NUMBERS
+9 words/sample (gyro3, accel3, timestamp/step3), 18 B/sample (IMU_SAMPLE_BYTES)
+IMU_DMA_MAX_SAMPLES=32, IMU_DMA_LEN=577 (18*32+1). FIFO threshold = FIFO_WORDS_PER_SAMPLE*32 must match.
+416 Hz ODR -> batch every ~77 ms (~13 DMA transfers/s).
+
+RULES
+- Buffer ownership: DMA owns imu_dma_rx from successful start until poll returns DONE/ERROR.
+  imu_busy enforces it.
+- CS active-low. Every cs_assert path must reach cs_deassert (cplt cb, error cb, or start failure).
+
+FILES
+- barbell.ioc / stm32h7xx_hal_msp.c / stm32h7xx_it.c: DMA streams + NVIC; MX_DMA_Init before MX_SPI1_Init.
+- STM32H723xG_flash.ld ~L202: .dma_buffer (NOLOAD, ALIGN 32) > RAM_D1 (0x24000000).
+- spi_driver.c/.h: cs_assert/cs_deassert public.
+- spi_imu.h: size constants, imu_dma_result_t, prototypes, FIFO_WORDS_PER_SAMPLE.
+- spi_imu.c: imu_dma_start/poll/parse + SPI callbacks.
+- main.c: imu_dma_rx with __attribute__((section(".dma_buffer"), aligned(32))), two-state loop.
+- Peripherals: GPIO, DMA, USART1 (blocking printf), SPI1, TIM1.
+
+GOTCHAS
+- .data/.bss/stack are in DTCM -> invisible to DMA1/2. DMA buffers MUST be in .dma_buffer (fails silently otherwise).
+- static in a header = per-file copy; ISR flags would never be seen.
+- DMA length is BYTES incl. address byte: samples*18+1.
+- Always clamp to IMU_DMA_MAX_SAMPLES or a full FIFO overruns RAM_D1.
+- Blocking SPI reads toggle CS -> check SPI state before any blocking read or you cut DMA short.
+- CubeMX regen may overwrite the .ld: git diff STM32H723xG_flash.ld afterwards.
+- Keep user code inside USER CODE markers in main.c.
+
+OPEN ITEMS
+1. Zero-sample: num_samples==0 -> HAL_ERROR (done, uncommitted as of 2026-12-07). Still guard
+   the print with samples_read>0.
+2. Feed every parsed sample to kalman (kalman.c is a commented-out stub; scalar 2-state tilt
+   filter x=[theta, gyro_bias], predict(u=gyro,dt) / update(z=accel angle)). Print only last.
+3. No timeout on imu_busy: record HAL_GetTick at start, HAL_SPI_Abort + cs_deassert after ~10 ms.
+4. D-cache is OFF. If enabled: SCB_InvalidateDCache_by_Addr(imu_dma_rx, IMU_DMA_LEN) after DONE,
+   or MPU non-cacheable region over the DMA area.
+5. Blocking "FIFO overrun" printf inside imu_dma_start -> replace with a counter.
+6. Idle: __WFI() while waiting.
+
+DEBUG CHECKLIST
+- Immediate HAL_ERROR: hspi1.hdmarx/hdmatx NULL (__HAL_LINKDMA in msp) or length 0.
+- Never DONE: breakpoint DMA1_Stream0_IRQHandler / SPI1_IRQHandler; check NVIC enables.
+- Zeros/garbage: &imu_dma_rx must be 0x24xxxxxx; skip rx[0]; stride 18.
+- Axes shifted: alignment / FIFO_STATUS3-4 pattern read.
+- CS stuck low: a path between cs_assert and DMA start returned without deassert.

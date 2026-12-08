@@ -25,6 +25,8 @@
 #include "spi_driver.h"
 #include "stm32h7xx_hal_spi.h"
 #include <stdio.h>
+#include "kalman.h"
+#include "physics.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -140,6 +142,10 @@ int main(void)
   __attribute__((section(".dma_buffer"), aligned(32))) static uint8_t imu_dma_rx[IMU_DMA_LEN];
   uint16_t samples_read;
   bool imu_busy = false;
+
+  kalman_state_t state[2];
+  force_xl_t xls;
+  bool state_set = false;  
   /* USER CODE END 2 */
 
   /* Infinite loop */
@@ -162,8 +168,22 @@ int main(void)
         imu_sample_t s;
         for (int i = 0; i < samples_read; i++) {
           imu_parse_sample(&imu_dma_rx[1 + i * IMU_SAMPLE_BYTES], &s);
+          for (int axis = 0; axis < 2; axis++) {
+            if (!state_set) {
+              kalman_init(&state[axis], &s, axis);
+            } else {
+              kalman_predict(&state[axis], &s, axis);
+              kalman_update(&state[axis], &s, axis);
+            }
+          }
+          state_set = true;
+          update_force_xl(&xls,&s, state);
         }
-        imu_print_sample(&s);
+        if (samples_read > 0) {
+          imu_print_sample(&s);
+          kalman_print_state(state);
+          force_xl_print(&xls);
+        }
         imu_busy = false;                     
       } else if (r == IMU_DMA_ERROR) {
         imu_busy = false;                    

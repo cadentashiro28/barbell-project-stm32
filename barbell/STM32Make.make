@@ -77,6 +77,7 @@ endif
 C_SOURCES =  \
 Core/Src/kalman.c \
 Core/Src/main.c \
+Core/Src/physics.c \
 Core/Src/stm32h7xx_hal_msp.c \
 Core/Src/stm32h7xx_it.c \
 Core/Src/syscalls.c \

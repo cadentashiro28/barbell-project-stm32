@@ -14,7 +14,6 @@ typedef enum {
 typedef struct {
     /* time */
     uint32_t time;
-    uint32_t time_last_rep;
 
     /* accelerations (a & v from sensor frame) */
     float x_xl;
@@ -30,7 +29,7 @@ typedef struct {
     float v_xl;
     float v_v;
     float v_x;
-
+    float rom;
 
     /* rep characteristics */
     float force;
@@ -41,7 +40,7 @@ typedef struct {
     /* state tracking*/
     bool first_call;
     bool racked;
-    uint8_t state;
+    set_state_t state;
     uint16_t num_samples_still;
 } force_xl_t;
 

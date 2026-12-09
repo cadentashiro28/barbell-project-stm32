@@ -145,6 +145,7 @@ int main(void)
 
   kalman_state_t state[2];
   force_xl_t xls;
+  init_force_xl(&xls, 135 * 0.453592f);
   bool state_set = false;  
   /* USER CODE END 2 */
 

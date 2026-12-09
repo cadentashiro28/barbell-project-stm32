@@ -1,0 +1,86 @@
+PHYSICS / REP DETECTION - overview + plan (2026-12-08)
+Files: Core/Src/physics.c, Core/Inc/physics.h. Called per FIFO sample from main.c after
+kalman_predict/update on both axes. Line numbers drift; grep function names.
+
+PIPELINE (update_force_xl, once per IMU sample, 416 Hz)
+1. Tilt: s_roll = sin(state[0].theta), s_pitch = sin(state[1].theta) from the Kalman filter (deg).
+   imu_xl_angle defines sin(roll) = ay/|g|, sin(pitch) = -ax/|g|, so gravity in the sensor frame is
+   exactly g*(-s_pitch, s_roll, sqrt(1 - s_roll^2 - s_pitch^2)). Not a small-angle approximation.
+   Assumes sensor +Z points roughly up (gz is always taken as positive).
+2. Raw specific force: ax/ay/az = raw * XL_SF (16g FS, 0.488 mg/LSB -> m/s^2).
+3. Sensor-frame linear accel: a*_n = raw - gravity component (x/y/z_xl, x/y/z_v).
+4. World vertical accel: va = (a . u_up) - g, u_up = (-s_pitch, s_roll, gz/g). Positive = up.
+5. dt from the 24-bit IMU timestamp: ((now - prev) & 0xFFFFFF) * 25 us (TIMER_HR set).
+   First call only seeds time and previous accels (first_call), no integration.
+6. Trapezoidal integration: v_v += dt*(va + v_xl)/2, v_x += dt*(v_old + v_v)/2.
+   Sensor-frame x/y/z_v are integrated the same way (debug only; not meaningful under rotation).
+7. Zero-velocity reset (ZVR): |a_n| < 0.2 m/s^2 for > 50 consecutive samples (~120 ms) ->
+   zero all velocities. Displacement (v_x) is NOT zeroed by ZVR.
+8. force = m * (va + g)  (force applied by the lifter; reads m*g at rest)
+   power = force * v_v   (W - the print still says J)
+
+STRUCT FIELDS (force_xl_t)
+x/y/z_xl, x/y/z_v   sensor frame accel/velocity
+v_xl, v_v, v_x      world vertical accel / velocity / displacement (m)
+num_samples_still   ZVR counter (saturating)
+racked              true until first motion; never set back to true
+state               set_state_t (LOCKOUT/DESCENDING/BOTTOM/ASCENDING) - not used yet
+mass                kg (main.c: 135 lb)
+
+CURRENT REP DETECTION (known faulty)
+Counts a rep when v_v crosses + -> - with > 0.5 s since the last rep. Problems: depends on
+integrated velocity (drifts), counts small wiggles, has no notion of top vs bottom.
+
+KNOWN PROBLEM: DISPLACEMENT DRIFT
+Double integration turns a constant accel bias b into an error of 0.5*b*t^2 (0.1 m/s^2 -> ~45 cm
+after 3 s). Sources: accelerometer offset/scale error (LSM6DS3 up to ~40 mg), hard-coded g,
+tilt error leaking gravity into va, and linear accel corrupting the Kalman tilt during the lift.
+
+PLANNED APPROACH (owner's plan)
+1. Implement the set_state_t state machine to make rep detection robust.
+2. Identify the top of the movement (lockout) from its physical signature and reset displacement
+   to zero there, so drift can only build up within one rep.
+
+Suggested state signatures (use va, which does not drift; use v_v only for direction):
+  LOCKOUT      still for N samples (|va| small, ideally gyro small too)
+  -> DESCENDING va clearly negative, then v_v < 0
+  -> BOTTOM     va clearly positive while v_v <= ~0 (braking the descent; force peaks > m*g)
+  -> ASCENDING  v_v > 0 after BOTTOM
+  -> LOCKOUT    va negative (end of concentric), then still for N samples
+Top vs bottom: both have v = 0, but the top is followed by stillness with va ~ 0, while the bottom
+has a large positive va spike. Requiring the state order (LOCKOUT only from ASCENDING) rejects
+most false triggers.
+Resets: on entering LOCKOUT set v_v = 0, v_x = 0. At BOTTOM, optionally set v_v = 0 (cleaner
+ascent velocity). Count a rep on ASCENDING -> LOCKOUT; ROM = min(v_x) during the rep.
+
+SUGGESTED IMPROVEMENTS (roughly in priority order)
+1. Accel bias estimation at rest: while still, va_bias += 0.01*(va - va_bias); subtract it from va.
+   Cheapest big win against drift; also absorbs the hard-coded-g error. Alternatively, calibrate g
+   as the mean |a_raw| while racked at startup.
+2. Gyro in the stillness test: require |gyro| below a threshold as well as |a| for ZVR/LOCKOUT.
+   Use world-frame |va| (after bias removal) instead of the sensor-frame |a_n|.
+3. Hysteresis + minimum durations on every state transition (separate enter/exit thresholds,
+   N samples in a state) to stop chatter around thresholds.
+4. Minimum-ROM rep validation: discard a candidate rep if |min v_x| < ~10 cm (rejects re-racks,
+   walkouts, small adjustments) - addresses the small fake-out reps.
+5. Gate the Kalman accel update during motion: skip or down-weight kalman_update when
+   | |a_raw| - g | > ~0.5-1 m/s^2 so the gyro carries the tilt through the lift and linear accel
+   does not leak into va.
+6. Per-rep drift removal: v = 0 at both lockouts, so any leftover v_end at rep end is drift.
+   Buffer va for the rep (3 s @ 416 Hz ~ 5 KB float), subtract a linear velocity ramp 0 -> v_end,
+   re-integrate for displacement. Gives clean ROM and mean concentric velocity per rep (the usual
+   approach in commercial VBT devices).
+7. Per-rep metrics once reps are reliable: mean/peak concentric velocity, peak power, ROM, time
+   under tension, eccentric/concentric duration, velocity loss across a set.
+8. Tuning workflow: stream raw samples (timestamp, raw accel/gyro, theta) as CSV over UART and
+   tune thresholds offline in Python against recorded lifts; replay the same data after changes.
+9. Exercise-specific parameters later (squat/bench/deadlift differ in ROM, tempo, and whether
+   reps start at the top or the bottom - deadlift starts at the bottom).
+10. Lateral bar path: once vertical is solid, rotate x/y into a world frame (needs yaw or a
+    heading assumption) for bar-path plots.
+
+SMALL ITEMS
+- force_xl_print labels power as J; should be W.
+- XL_SF macro has no parentheses: #define XL_SF (0.000488f * 9.80665f).
+- spi_imu.c has its own PHYSICS_LINES define (stale duplicate of physics.c's).
+- racked never goes back to true after re-racking.

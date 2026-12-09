@@ -4,7 +4,7 @@
 #include "spi_driver.h"
 #include <stdbool.h>
 
-#define XL_SF .000488f * 9.80665f
+#define XL_SF (.000488f * 9.80665f)
 #define GYRO_SF .070f
 #define MICROSECONDS_PER_LSB 25.0f
 #define FIFO_WORDS_PER_SAMPLE 9 // 16-bit axes

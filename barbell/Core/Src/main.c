@@ -181,8 +181,6 @@ int main(void)
           update_force_xl(&xls,&s, state);
         }
         if (samples_read > 0) {
-          imu_print_sample(&s);
-          kalman_print_state(state);
           force_xl_print(&xls);
         }
         imu_busy = false;                     

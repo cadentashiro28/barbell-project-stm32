@@ -8,7 +8,7 @@
 
 #define IMU_PRINT_LINES 7
 #define KALMAN_PRINT_LINES 2
-#define PHYSICS_LINES 8
+#define PHYSICS_LINES 9
 
 // LSM6DS3 (IMU)
 // https://content.arduino.cc/assets/st_imu_lsm6ds3_datasheet.pdf#%5B%7B%22num%22%3A100%2C%22gen%22%3A0%7D%2C%7B%22name%22%3A%22XYZ%22%7D%2C118%2C751%2Cnull%5D

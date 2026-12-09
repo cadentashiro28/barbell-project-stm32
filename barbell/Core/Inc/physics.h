@@ -4,9 +4,9 @@
 #include "spi_imu.h"
 #include "kalman.h"
 
-
 typedef struct {
     uint32_t time;
+    uint32_t last_rep;
 
     float x_xl;
     float y_xl;
@@ -16,10 +16,15 @@ typedef struct {
     float y_v;
     float z_v;
 
+    bool racked;
+
     float force;
     float power;
 
     float mass;
+
+    uint16_t reps;
+    uint8_t state;
 } force_xl_t;
 
 void init_force_xl(force_xl_t *xls, float mass);

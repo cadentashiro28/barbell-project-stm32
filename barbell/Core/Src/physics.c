@@ -16,6 +16,10 @@ void init_force_xl(force_xl_t *xls, float mass) {
     xls->z_v = 0.0f;
     xls->z_xl = 0.0f;
     xls->mass = mass;
+    xls->racked = true;
+    xls->reps = 0;
+    xls->state = 0;
+    xls->last_rep = 0;
 }
 
 void update_force_xl(force_xl_t *xls, imu_sample_t *sample, kalman_state_t state[2]) {
@@ -31,14 +35,25 @@ void update_force_xl(force_xl_t *xls, imu_sample_t *sample, kalman_state_t state
     uint32_t prev = xls->time;
     float dt = ((now - prev) & 0xFFFFFF) * (MICROSECONDS_PER_LSB * 1e-6f);
     float a_mag = sqrtf(ax * ax + ay * ay + az * az);
-    if (a_mag < 0.1f) {
+    float z_v = xls->z_v;
+    if (a_mag < 0.2f) {
         xls->x_v = 0.0f;
         xls->y_v = 0.0f;
         xls->z_v = 0.0f;
     } else {
+        if (xls->racked) {
+            xls->racked = false;
+        }
         xls->x_v += 0.5f * dt * (ax + xls->x_xl);
         xls->y_v += 0.5f * dt * (ay + xls->y_xl);
         xls->z_v += 0.5f * dt * (az + xls->z_xl);
+    }
+    float dt_rep = ((now - xls->last_rep) & 0xFFFFFF) * (MICROSECONDS_PER_LSB * 1e-6f);
+    if (!xls->racked) {
+        if (z_v < 0 && xls->z_v > 0 && dt_rep > .5f) {
+            xls->reps += 1;
+            xls->last_rep = xls->time;
+        }
     }
     xls->x_xl = ax;
     xls->y_xl = ay;
@@ -58,5 +73,6 @@ void force_xl_print(force_xl_t *xls) {
     printf("\033[KZ: %8.2f m/s\r\n", xls->z_v);
     printf("\033[KF: %8.2f N\r\n", xls->force);
     printf("\033[KP: %8.2f J\r\n", xls->power);
+    printf("\033[KR: %d reps\r\n", xls->reps);
     fflush(stdout);
 }

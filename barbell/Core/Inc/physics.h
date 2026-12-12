@@ -4,6 +4,12 @@
 #include "spi_imu.h"
 #include "kalman.h"
 
+#define g 9.80665f
+
+#define IMU_PRINT_LINES 7
+#define KALMAN_PRINT_LINES 2
+#define PHYSICS_LINES 17
+
 typedef enum {
     LOCKOUT,
     DESCENDING,
@@ -27,6 +33,7 @@ typedef struct {
 
     /* world frame (vertical measurements) */
     float v_xl;
+    float v_xl_bias;
     float v_v;
     float v_x;
     float rom;

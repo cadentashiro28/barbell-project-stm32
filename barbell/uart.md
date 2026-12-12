@@ -1,6 +1,6 @@
 # UART Serial Terminal (Linux)
 
-Debug output (`printf`) goes out over **USART1 @ 115200 baud, 8N1**.
+Debug output (`printf`) goes out over **USART1 @ 921600 baud, 8N1**.
 The ST-Link virtual COM port usually shows up as `/dev/ttyACM0`.
 
 ## Find the device
@@ -11,10 +11,10 @@ ls /dev/ttyACM* /dev/ttyUSB*
 ## Open a terminal
 ```bash
 # screen (exit: Ctrl+A, then K, then y)
-screen /dev/ttyACM0 115200
+screen /dev/ttyACM0 921600
 
 # picocom (exit: Ctrl+A, then Ctrl+X)
-picocom -b 115200 /dev/ttyACM0
+picocom -b 921600 /dev/ttyACM0
 ```
 
 ## Permission denied?

@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include "spi_imu.h"
 
+
 typedef struct {
     float theta;
     float bias;

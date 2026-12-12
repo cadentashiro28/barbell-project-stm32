@@ -3,10 +3,8 @@
 #include <stdio.h>
 #include <math.h>
 
-#define g 9.80665f
 #define MINIMUM_ROM 2.0f // cm for now because of working space
 
-#define PHYSICS_LINES 12
 const float d2r = (float)M_PI / 180.0f;
 
 // mass is kgs
@@ -20,6 +18,7 @@ void init_force_xl(force_xl_t *xls, float mass) {
     xls->z_xl =     0.0f;
 
     xls->v_xl =     0.0f;
+    xls->v_xl_bias= 0.0f;
     xls->v_v =      0.0f;
     xls->v_x =      0.0f;
     xls->rom =      0.0f;
@@ -53,12 +52,13 @@ void update_force_xl(force_xl_t *xls, imu_sample_t *sample, kalman_state_t state
 
     /* World frame z */
     float ux = -s_pitch, uy = s_roll, uz = s_z / g;            
-    float va = (ax*ux + ay*uy + az*uz) - g;            
+    float va = (ax*ux + ay*uy + az*uz) - g;   
 
     /* Timestamp */
     uint32_t now = sample->imu_timestamp;
     uint32_t prev = xls->time;
     float dt = ((now - prev) & 0xFFFFFF) * (MICROSECONDS_PER_LSB * 1e-6f);
+    dt = (dt > 20.0f) ? 20.0f : dt;
 
     /* Block integration during first sample */
     if (xls->first_call) {
@@ -69,9 +69,27 @@ void update_force_xl(force_xl_t *xls, imu_sample_t *sample, kalman_state_t state
         return;
     }
 
-    /* physics characteristics*/
-    float a_mag = sqrtf(ax_n * ax_n + ay_n * ay_n + az_n * az_n);
     float g_mag = sqrtf(gx * gx + gy * gy + gz * gz);
+    float va_raw = va;
+    va = va_raw - xls->v_xl_bias;
+    bool still = fabsf(va) < 0.2f && g_mag < 10.0f;
+    if (still) {
+        xls->v_xl_bias += 0.01f * (va_raw - xls->v_xl_bias);
+        if (xls->num_samples_still < UINT16_MAX) xls->num_samples_still++;
+        if (xls->num_samples_still > 30) {
+            xls->x_v = 0.0f;
+            xls->y_v = 0.0f;
+            xls->z_v = 0.0f;
+
+            xls->v_v = 0.0f;
+            xls->v_x = 0.0f;
+        }
+    } else {
+        xls->num_samples_still = 0;
+        xls->racked = false;
+    }
+
+    /* physics characteristics*/
 
     xls->x_v += 0.5f * dt * (ax_n + xls->x_xl);
     xls->y_v += 0.5f * dt * (ay_n + xls->y_xl);
@@ -93,6 +111,7 @@ void update_force_xl(force_xl_t *xls, imu_sample_t *sample, kalman_state_t state
         case DESCENDING:
             if (va > 0 && xls->v_v < 0) {
                 xls->state = BOTTOM;
+                xls->rom = -xls->v_x;
             }
             break;
         
@@ -113,22 +132,6 @@ void update_force_xl(force_xl_t *xls, imu_sample_t *sample, kalman_state_t state
             break;
     }
 
-    /* ZVR*/
-    if (a_mag < 0.2f && g_mag < 10.0f) {
-        if (xls->num_samples_still < UINT16_MAX) xls->num_samples_still++;
-        if (xls->num_samples_still > 50) {
-            xls->x_v = 0.0f;
-            xls->y_v = 0.0f;
-            xls->z_v = 0.0f;
-
-            xls->v_v = 0.0f;
-            xls->v_x = 0.0f;
-        }
-    } else {
-        xls->num_samples_still = 0;
-        xls->racked = false;
-    }
-
     /* Save updated state */
     xls->x_xl = ax_n;
     xls->y_xl = ay_n;
@@ -144,20 +147,30 @@ void update_force_xl(force_xl_t *xls, imu_sample_t *sample, kalman_state_t state
 void force_xl_print(force_xl_t *xls) {
     static bool first_call = true;
     if (!first_call) {
-        printf("\033[%dA", PHYSICS_LINES);
+        printf("\033[%dA", PHYSICS_LINES + KALMAN_PRINT_LINES);
     }
     first_call = false;
+    printf("\033[KAccelerations\r\n");
     printf("\033[KX: %8.2f m/s^2\r\n", xls->x_xl);
     printf("\033[KY: %8.2f m/s^2\r\n", xls->y_xl);
     printf("\033[KZ: %8.2f m/s^2\r\n", xls->z_xl);
+    printf("\033[KVelocities\r\n");
     printf("\033[KX: %8.2f m/s\r\n", xls->x_v);
     printf("\033[KY: %8.2f m/s\r\n", xls->y_v);
     printf("\033[KZ: %8.2f m/s\r\n", xls->z_v);
+    printf("\033[KCharacteristics\r\n");
     printf("\033[KF: %8.2f N\r\n", xls->force);
     printf("\033[KP: %8.2f W\r\n", xls->power);
     printf("\033[KR: %d reps\r\n", xls->reps);
-    printf("\033[KV: %8.2f m/s^2\r\n", xls->v_xl);
+    printf("\033[KVertical Measurements\r\n");
+    printf("\033[KV: %8.2f m/s^2, %8.2f bias\r\n", xls->v_xl, xls->v_xl_bias);
     printf("\033[KV: %8.2f m/s\r\n", xls->v_v);
-    printf("\033[KV: %f cm displacement\r\n", xls->v_x * 100);
+    printf("\033[KV: %f cm\r\n", xls->v_x * 100);
+    switch(xls->state) {
+        case(LOCKOUT): printf("\033[KLOCKOUT\r\n"); break;
+        case(DESCENDING):printf("\033[KDESCENDING\r\n"); break;
+        case(BOTTOM): printf("\033[KBOTTOM\r\n"); break;
+        case(ASCENDING): printf("\033[KASCENDING\r\n");break;
+    }
     fflush(stdout);
 }

@@ -27,6 +27,7 @@
 #include <stdio.h>
 #include "kalman.h"
 #include "physics.h"
+#include "stm32h7xx_hal_uart_ex.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -36,6 +37,11 @@
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
+/* 1: stream one CSV line per IMU sample instead of the ANSI dashboard.
+ * Override at build time with -DLOG_CSV=0. */
+#ifndef LOG_CSV
+#define LOG_CSV 1
+#endif
 
 /* USER CODE END PD */
 
@@ -147,6 +153,11 @@ int main(void)
   force_xl_t xls;
   init_force_xl(&xls, 135 * 0.453592f);
   bool state_set = false;  
+#if LOG_CSV
+  /* t is the raw 24-bit IMU timestamp (25 us/LSB, wraps); accel/gyro are raw LSB;
+   * roll/pitch are Kalman theta in deg; va is bias-corrected vertical accel (m/s^2). */
+  printf("t,ax,ay,az,gx,gy,gz,roll,pitch,va\r\n");
+#endif
   /* USER CODE END 2 */
 
   /* Infinite loop */
@@ -173,16 +184,29 @@ int main(void)
             if (!state_set) {
               kalman_init(&state[axis], &s, axis);
             } else {
+              float ax = s.imu_xl[0] * XL_SF, ay = s.imu_xl[1] * XL_SF, az = s.imu_xl[2] * XL_SF;
+              float a_norm = sqrtf(ax*ax + ay*ay + az*az);
+              bool trust_xl = fabsf(a_norm - g) < 0.5f;
               kalman_predict(&state[axis], &s, axis);
-              kalman_update(&state[axis], &s, axis);
+              if (trust_xl) kalman_update(&state[axis], &s, axis);
             }
           }
           state_set = true;
           update_force_xl(&xls,&s, state);
+#if LOG_CSV
+          printf("%lu,%d,%d,%d,%d,%d,%d,%.3f,%.3f,%.4f\r\n",
+                 (unsigned long)(s.imu_timestamp & 0xFFFFFF),
+                 s.imu_xl[0], s.imu_xl[1], s.imu_xl[2],
+                 s.imu_gyro[0], s.imu_gyro[1], s.imu_gyro[2],
+                 state[0].theta, state[1].theta, xls.v_xl);
+#endif
         }
+#if !LOG_CSV
         if (samples_read > 0) {
           force_xl_print(&xls);
+          kalman_print_state(state);
         }
+#endif
         imu_busy = false;                     
       } else if (r == IMU_DMA_ERROR) {
         imu_busy = false;                    
@@ -191,6 +215,7 @@ int main(void)
   }
   /* USER CODE END 3 */
 }
+
 /**
   * @brief System Clock Configuration
   * @retval None
@@ -361,7 +386,7 @@ static void MX_USART1_UART_Init(void)
 
   /* USER CODE END USART1_Init 1 */
   huart1.Instance = USART1;
-  huart1.Init.BaudRate = 115200;
+  huart1.Init.BaudRate = 921600;
   huart1.Init.WordLength = UART_WORDLENGTH_8B;
   huart1.Init.StopBits = UART_STOPBITS_1;
   huart1.Init.Parity = UART_PARITY_NONE;

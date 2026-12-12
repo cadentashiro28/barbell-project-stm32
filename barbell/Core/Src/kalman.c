@@ -7,8 +7,8 @@ void kalman_init(kalman_state_t* state, imu_sample_t *sample, uint8_t axis) {
     state->bias = 0.0f;
     state->time = sample->imu_timestamp;
     state->Q_theta = 0.001f;
-    state->Q_bias = 0.0001f;
-    state->R = 0.05f;
+    state->Q_bias = 0.003f;
+    state->R = 0.5f;
     state->P00 = 1.00f;
     state->P01 = .00f;
     state->P10 = .00f;

@@ -58,7 +58,7 @@ void update_force_xl(force_xl_t *xls, imu_sample_t *sample, kalman_state_t state
     uint32_t now = sample->imu_timestamp;
     uint32_t prev = xls->time;
     float dt = ((now - prev) & 0xFFFFFF) * (MICROSECONDS_PER_LSB * 1e-6f);
-    dt = (dt > 20.0f) ? 20.0f : dt;
+    dt = (dt > .02f) ? 1e-6f : dt;
 
     /* Block integration during first sample */
     if (xls->first_call) {
